@@ -1197,6 +1197,7 @@ struct SettingsView: View {
 
     private var mappingRestoreDefaultsButton: some View {
         Button("common.action.restore_defaults") {
+            model.cancelHeldArrowInput(reason: "bindings_reset")
             settings.resetBindings()
             selectedRemoteButton = .ok
         }
@@ -1407,7 +1408,8 @@ struct SettingsView: View {
         let actions = ButtonAction.pickerActions(
             installedBundleIdentifiers: installedBundleIdentifiers,
             current: configured.action,
-            experimentalContinuousRecordingEnabled: settings.experimentalContinuousRecordingEnabled
+            experimentalContinuousRecordingEnabled: settings.experimentalContinuousRecordingEnabled,
+            trigger: trigger
         ).filter { $0 != .disabled }
         let isManagedPowerAction = button == .power &&
             trigger == .singleClick &&
@@ -1449,11 +1451,17 @@ struct SettingsView: View {
 
             if trigger == .singleClick,
                configured.action != .disabled,
-               !configured.action.allowsRepeat {
+               !configured.action.allowsRepeat,
+               !configured.action.isHeldArrow {
                 mappingRapidPressControl(button: button)
             }
 
-            if button == .power && trigger == .singleClick && settings.experimentalContinuousRecordingEnabled {
+            if trigger == .singleClick && configured.action.isHeldArrow {
+                Text("button_mapping.held_arrow.effect")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if button == .power && trigger == .singleClick && settings.experimentalContinuousRecordingEnabled {
                 Text("button_mapping.continuous_recording_experiment.power_managed")
                     .font(.system(size: 12))
                     .foregroundStyle(.orange)

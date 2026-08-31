@@ -51,6 +51,10 @@ enum SettingsScreenshotRenderer {
         let showsStandardKeyboard = ProcessInfo.processInfo.environment[
             "REMOTE_MIC_SETTINGS_SCREENSHOT_SHORTCUT_MODE"
         ] == "keyboard"
+        let screenshotMappingAction = ProcessInfo.processInfo.environment[
+            "REMOTE_MIC_SETTINGS_SCREENSHOT_MAPPING_ACTION"
+        ].flatMap(ButtonAction.init(rawValue:))
+        let opensMappingEditor = opensShortcutEditor || screenshotMappingAction != nil
         try FileManager.default.createDirectory(
             at: outputDirectory,
             withIntermediateDirectories: true
@@ -65,7 +69,10 @@ enum SettingsScreenshotRenderer {
         let settings = AppSettings(defaults: defaults)
         settings.applicationLanguage = language
         settings.completeOnboarding()
-        if opensShortcutEditor {
+        if let screenshotMappingAction {
+            settings.customMappingEnabled = true
+            settings.setAction(screenshotMappingAction, for: .ok, trigger: .singleClick)
+        } else if opensShortcutEditor {
             settings.customMappingEnabled = true
             settings.setAction(.customShortcut, for: .ok, trigger: .singleClick)
             settings.setShortcut(
@@ -93,7 +100,7 @@ enum SettingsScreenshotRenderer {
                 initialShareSection: section == .statistics || section == .about
                     ? section
                     : nil,
-                initialMappingEditingButton: section == .mapping && opensShortcutEditor
+                initialMappingEditingButton: section == .mapping && opensMappingEditor
                     ? .ok
                     : nil,
                 initialShortcutPickerShowsKeyboard: showsStandardKeyboard,

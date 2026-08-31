@@ -504,6 +504,98 @@ struct HardwareSimulationIntegrationTests {
         #expect(posted[5].2.isEmpty)
     }
 
+    @Test func heldArrowHIDLifecyclePairsPhysicalEdgesAndIgnoresSecondaryGestures() throws {
+        let suiteName = "HardwareSimulationIntegrationTests.heldArrow.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.customMappingEnabled = true
+        settings.setAction(.heldArrowUp, for: .ok, trigger: .singleClick)
+        settings.setAction(.escape, for: .ok, trigger: .longPress)
+        let profileID = try #require(settings.selectedRemoteProfileID)
+        let scheduler = TestHIDRemoteScheduler()
+        var posted: [(CGKeyCode, Bool)] = []
+        var performedActions: [ButtonAction] = []
+        let controller = KeyboardInjector.HeldArrowKeyController(
+            accessibilityTrusted: { true },
+            keyStatePoster: { code, isDown, _ in
+                posted.append((code, isDown))
+                return true
+            }
+        )
+        let monitor = HIDRemoteMonitor(
+            settings: settings,
+            profileID: profileID,
+            ownsEventSuppressor: false,
+            scheduler: scheduler,
+            runtimePermissions: { true },
+            actionPerformer: { _, _, configured in
+                performedActions.append(configured.action)
+                return true
+            },
+            frontmostBundleIdentifier: { PresetApplication.codex.bundleIdentifier },
+            heldArrowKeyController: controller
+        )
+        monitor.connectSimulatedDevice(fingerprint: "held-arrow", profileID: profileID)
+        let ok = XiaomiVoiceRemoteButton.ok.report
+        let release = Data(repeating: 0, count: ok.data.count)
+
+        monitor.handleSimulatedReport(reportID: ok.reportID, data: ok.data)
+        #expect(posted.map(\.0) == [126])
+        #expect(posted.map(\.1) == [true])
+        scheduler.advance(toMilliseconds: 700)
+        #expect(posted.map(\.1) == [true])
+        #expect(performedActions.isEmpty)
+        monitor.handleSimulatedReport(reportID: ok.reportID, data: release)
+        #expect(posted.map(\.0) == [126, 126])
+        #expect(posted.map(\.1) == [true, false])
+        #expect(performedActions.isEmpty)
+    }
+
+    @Test func sharedHeldArrowControllerWaitsForEveryHIDOwnerAndDisconnectReleases() throws {
+        let suiteName = "HardwareSimulationIntegrationTests.sharedHeldArrow.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.customMappingEnabled = true
+        settings.setAction(.heldArrowLeft, for: .menu)
+        let profileID = try #require(settings.selectedRemoteProfileID)
+        var posted: [(CGKeyCode, Bool)] = []
+        let controller = KeyboardInjector.HeldArrowKeyController(
+            accessibilityTrusted: { true },
+            keyStatePoster: { code, isDown, _ in
+                posted.append((code, isDown))
+                return true
+            }
+        )
+        let makeMonitor = {
+            HIDRemoteMonitor(
+                settings: settings,
+                profileID: profileID,
+                ownsEventSuppressor: false,
+                runtimePermissions: { true },
+                actionPerformer: { _, _, _ in true },
+                frontmostBundleIdentifier: { PresetApplication.codex.bundleIdentifier },
+                heldArrowKeyController: controller
+            )
+        }
+        let first = makeMonitor()
+        let second = makeMonitor()
+        first.connectSimulatedDevice(fingerprint: "held-a", profileID: profileID)
+        second.connectSimulatedDevice(fingerprint: "held-b", profileID: profileID)
+        let menu = XiaomiVoiceRemoteButton.menu.report
+
+        first.handleSimulatedReport(reportID: menu.reportID, data: menu.data)
+        second.handleSimulatedReport(reportID: menu.reportID, data: menu.data)
+        #expect(posted.map(\.0) == [123])
+        #expect(posted.map(\.1) == [true])
+        first.disconnectSimulatedDevice()
+        #expect(posted.map(\.1) == [true])
+        second.disconnectSimulatedDevice()
+        #expect(posted.map(\.0) == [123, 123])
+        #expect(posted.map(\.1) == [true, false])
+    }
+
     @Test func HIDDiagnosticsTraceReportsEdgesGesturesAndActionsWithoutRawPayloads() throws {
         let suiteName = "HardwareSimulationIntegrationTests.hidDiagnostics.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))

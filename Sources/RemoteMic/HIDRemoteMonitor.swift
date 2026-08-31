@@ -72,6 +72,8 @@ final class HIDRemoteMonitor {
     private let scheduler: HIDRemoteScheduling
     private let runtimePermissions: () -> Bool
     private let actionPerformer: (RemoteButton, ButtonTrigger, ConfiguredButtonAction) -> Bool
+    private let heldArrowKeyController: KeyboardInjector.HeldArrowKeyController
+    private let heldArrowSourceID: UUID
     private let appSwitcherSession: KeyboardInjector.AppSwitcherSession
     private let overrideActionPerformer: (UUID?, RemoteButton, ButtonTrigger) -> Bool
     private let hasOverrideBinding: (UUID?, RemoteButton, ButtonTrigger) -> Bool
@@ -95,6 +97,7 @@ final class HIDRemoteMonitor {
     private var gestureRecognizer = RemoteButtonGestureRecognizer()
     private var doubleClickTimers: [RemoteButton: HIDRemoteScheduledTask] = [:]
     private var longPressTimers: [RemoteButton: HIDRemoteScheduledTask] = [:]
+    private var heldArrowActions: [RemoteButton: ButtonAction] = [:]
     private var permissionMonitor: HIDRemoteScheduledTask?
     private var appSwitcherTimeout: HIDRemoteScheduledTask?
     private var appSwitcherFrontmostMonitor: HIDRemoteScheduledTask?
@@ -135,6 +138,8 @@ final class HIDRemoteMonitor {
         karabinerElementsInstalled: @escaping () -> Bool = {
             HIDRemoteMonitor.isKarabinerElementsInstalled()
         },
+        heldArrowKeyController: KeyboardInjector.HeldArrowKeyController = .init(),
+        heldArrowSourceID: UUID = UUID(),
         appSwitcherKeyStatePoster: @escaping KeyboardInjector.KeyStatePoster = KeyboardInjector.postKeyState
     ) {
         self.settings = settings
@@ -145,6 +150,8 @@ final class HIDRemoteMonitor {
         self.ownsEventSuppressor = ownsEventSuppressor
         self.scheduler = scheduler
         self.runtimePermissions = runtimePermissions
+        self.heldArrowKeyController = heldArrowKeyController
+        self.heldArrowSourceID = heldArrowSourceID
         self.appSwitcherSession = KeyboardInjector.AppSwitcherSession(
             keyStatePoster: appSwitcherKeyStatePoster
         )
@@ -703,6 +710,39 @@ final class HIDRemoteMonitor {
                     confirmed: false
                 )
             }
+            let hasSingleClickOverride = hasOverrideBinding(
+                profileID,
+                button,
+                .singleClick
+            )
+            if action.shouldBeginHeldLifecycle(
+                hasSingleClickOverride: hasSingleClickOverride
+            ) {
+                guard shouldAcceptRawPress(
+                    button: button,
+                    action: action,
+                    allowsRapidPress: settings.allowsRapidPress(
+                        for: button,
+                        profileID: profileID
+                    ),
+                    frontmostBundleIdentifier: frontmostBundleIdentifier()
+                ) else {
+                    diagnosticLogger(
+                        "HID PRESS rejected button=\(button.rawValue) " +
+                            "action=\(action.rawValue) reason=awaiting_stable_release " +
+                            "stable_release_ms=\(HIDRemoteTiming.stableReleaseMilliseconds)"
+                    )
+                    continue
+                }
+                diagnosticLogger(
+                    "HID GESTURE button=\(button.rawValue) trigger=singleClick path=held_arrow"
+                )
+                guard beginHeldArrow(action, for: button) else {
+                    releaseForRevokedPermissions()
+                    return
+                }
+                continue
+            }
             if usesNativePassthrough {
                 nativePassthroughUsages.insert(usage)
                 AppLogger.shared.write(
@@ -755,6 +795,13 @@ final class HIDRemoteMonitor {
             repeatTimers.removeValue(forKey: usage)?.cancel()
             if let button = RemoteButton.usageMap[usage] {
                 scheduleNonRepeatableRelease(for: button)
+                if heldArrowActions[button] != nil {
+                    guard endHeldArrow(for: button, reason: "physical_release") else {
+                        releaseForRevokedPermissions()
+                        return
+                    }
+                    continue
+                }
                 guard processGestureCommands(gestureRecognizer.release(button)) else { return }
             }
         }
@@ -1049,6 +1096,13 @@ final class HIDRemoteMonitor {
             trigger: trigger,
             profileID: profileID
         )
+        if configured.action.isHeldArrow {
+            diagnosticLogger(
+                "HID HELD_ARROW ignored button=\(button.rawValue) " +
+                    "trigger=\(trigger.rawValue) reason=single_click_only"
+            )
+            return true
+        }
         if appSwitcherSession.isActive, button == .tv {
             return performAppSwitcherAction(for: button, trigger: trigger)
         }
@@ -1220,6 +1274,7 @@ final class HIDRemoteMonitor {
         appSwitcherConfirmationProbe?.cancel()
         appSwitcherConfirmationProbe = nil
         appSwitcherOriginBundleIdentifier = nil
+        releaseHeldArrows(reason: "input_reset")
         if !activeDeviceIsSeized {
             for usage in activeUsages {
                 if let button = RemoteButton.usageMap[usage] {
@@ -1236,6 +1291,53 @@ final class HIDRemoteMonitor {
         resetGestureRecognition()
         activeUsages.removeAll()
         onActiveButtons?(profileID, [])
+    }
+
+    private func heldArrowOwner(for button: RemoteButton) -> KeyboardInjector.HeldArrowOwner {
+        .init(sourceID: heldArrowSourceID, button: button)
+    }
+
+    private func beginHeldArrow(_ action: ButtonAction, for button: RemoteButton) -> Bool {
+        if heldArrowActions[button] != nil,
+           !endHeldArrow(for: button, reason: "retrigger") {
+            return false
+        }
+        let submitted = heldArrowKeyController.press(
+            action,
+            owner: heldArrowOwner(for: button)
+        )
+        guard submitted else { return false }
+        heldArrowActions[button] = action
+        diagnosticLogger(
+            "HID HELD_ARROW button=\(button.rawValue) action=\(action.rawValue) phase=down"
+        )
+        AppLogger.shared.write(
+            "HID BUTTON button=\(button.rawValue) trigger=singleClick " +
+                "action=\(action.rawValue) phase=down"
+        )
+        return true
+    }
+
+    private func endHeldArrow(for button: RemoteButton, reason: String) -> Bool {
+        guard let action = heldArrowActions[button] else { return true }
+        let submitted = heldArrowKeyController.release(owner: heldArrowOwner(for: button))
+        diagnosticLogger(
+            "HID HELD_ARROW button=\(button.rawValue) action=\(action.rawValue) " +
+                "phase=up reason=\(reason) success=\(submitted)"
+        )
+        if submitted {
+            heldArrowActions.removeValue(forKey: button)
+        }
+        return submitted
+    }
+
+    private func releaseHeldArrows(reason: String) {
+        for button in Array(heldArrowActions.keys) {
+            _ = endHeldArrow(for: button, reason: reason)
+        }
+        if heldArrowKeyController.releaseAll(sourceID: heldArrowSourceID) {
+            heldArrowActions.removeAll()
+        }
     }
 
     private func runtimePermissionsAreValid() -> Bool {

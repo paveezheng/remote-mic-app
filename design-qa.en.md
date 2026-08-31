@@ -4,7 +4,7 @@
 
 ## Review scope
 
-- Settings window: default and minimum size 860×700, freely resizable
+- Settings window: default and minimum size 1020×772, freely resizable above that minimum
 - Pages: Connection & Voice, Button Mapping, Statistics, Permissions & Privacy, and About
 - Each page header shows only its primary title, without a redundant subtitle.
 - Repository screenshots:
@@ -48,3 +48,12 @@
 ## Conclusion
 
 The repository screenshots show the macOS 26 Liquid Glass appearance; the same page structure automatically uses compatibility styling on macOS 14/15. No review reference depends on a local temporary directory.
+
+## 2026-08-31 Held Arrow Action QA
+
+- Hold ↑ / ↓ / ← / → are added only to the in-page Basic Keys button grid for the single-click trigger. Double-click and long-press pickers do not offer actions that require a complete press/release lifecycle.
+- Selecting one shows a persistent, wrapping 12pt orange explanation in the same editor, including the actual hold duration and the temporary pause of double-click/long-press actions. No drop-down, popover, sheet, or confirmation dialog was added.
+- Fifty-six production SwiftUI screenshots were inspected across all 7 settings pages, English/Chinese, light/dark, the `800 × 650` stress size, and the `1020 × 772` production size. The four new actions, selection state, and orange help copy introduce no clipping or overlap.
+- `800 × 650` is a screenshot-harness stress size; the production window still has a `1020 × 772` minimum. The automation environment could not acquire an interactive QA window, so real-window sidebar clicking and scrolling at `800 × 650` remain unverified, as do Accessibility events and physical/mobile devices.
+
+final result: passed (static layout, appearance, and typography); pending (real-window interaction, Accessibility, and real devices)

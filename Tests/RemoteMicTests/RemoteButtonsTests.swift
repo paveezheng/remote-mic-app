@@ -348,6 +348,379 @@ struct RemoteButtonsTests {
         #expect(HIDRemoteTiming.repeatIntervalMilliseconds(for: .down) == 100)
     }
 
+    @Test func heldArrowActionsUseMacKeyCodesAndOnlyAppearForSingleClick() throws {
+        let expected: [(ButtonAction, CGKeyCode)] = [
+            (.heldArrowUp, 126),
+            (.heldArrowDown, 125),
+            (.heldArrowLeft, 123),
+            (.heldArrowRight, 124),
+        ]
+        let installed = Set<String>()
+        let singleClickActions = ButtonAction.pickerActions(
+            installedBundleIdentifiers: installed,
+            current: .escape,
+            experimentalContinuousRecordingEnabled: false,
+            trigger: .singleClick
+        )
+        let doubleClickActions = ButtonAction.pickerActions(
+            installedBundleIdentifiers: installed,
+            current: .escape,
+            experimentalContinuousRecordingEnabled: false,
+            trigger: .doubleClick
+        )
+        let longPressActions = ButtonAction.pickerActions(
+            installedBundleIdentifiers: installed,
+            current: .escape,
+            experimentalContinuousRecordingEnabled: false,
+            trigger: .longPress
+        )
+
+        for (action, keyCode) in expected {
+            #expect(action.category == .basicKeys)
+            #expect(!action.allowsRepeat)
+            #expect(action.heldArrowKeyCode == keyCode)
+            #expect(action.isHeldArrow)
+            #expect(singleClickActions.contains(action))
+            #expect(!doubleClickActions.contains(action))
+            #expect(!longPressActions.contains(action))
+            #expect(action.shouldBeginHeldLifecycle(hasSingleClickOverride: false))
+            #expect(!action.shouldBeginHeldLifecycle(hasSingleClickOverride: true))
+
+            let encoded = try JSONEncoder().encode(action)
+            #expect(try JSONDecoder().decode(ButtonAction.self, from: encoded) == action)
+        }
+        #expect(!ButtonAction.arrowUp.isHeldArrow)
+        #expect(!ButtonAction.arrowUp.shouldBeginHeldLifecycle(
+            hasSingleClickOverride: false
+        ))
+
+        let suiteName = "RemoteButtonsTests.heldArrows.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.setAction(.heldArrowLeft, for: .ok, trigger: .singleClick)
+        #expect(AppSettings(defaults: defaults).action(for: .ok) == .heldArrowLeft)
+    }
+
+    @Test func heldArrowControllerPairsKeyStatesAndReferenceCountsSharedDirections() {
+        var posted: [(CGKeyCode, Bool, CGEventFlags)] = []
+        let controller = KeyboardInjector.HeldArrowKeyController(
+            accessibilityTrusted: { true },
+            keyStatePoster: { code, isDown, flags in
+                posted.append((code, isDown, flags))
+                return true
+            }
+        )
+        let firstSource = UUID()
+        let secondSource = UUID()
+        let first = KeyboardInjector.HeldArrowOwner(sourceID: firstSource, button: .ok)
+        let second = KeyboardInjector.HeldArrowOwner(sourceID: secondSource, button: .menu)
+
+        #expect(controller.press(.heldArrowUp, owner: first))
+        #expect(controller.press(.heldArrowUp, owner: second))
+        #expect(posted.map(\.0) == [126])
+        #expect(posted.map(\.1) == [true])
+        #expect(controller.release(owner: first))
+        #expect(posted.map(\.0) == [126])
+        #expect(posted.map(\.1) == [true])
+        #expect(controller.release(owner: second))
+        #expect(posted.map(\.0) == [126, 126])
+        #expect(posted.map(\.1) == [true, false])
+        #expect(posted.allSatisfy { $0.2.isEmpty })
+
+        posted.removeAll()
+        #expect(controller.press(.heldArrowLeft, owner: first))
+        #expect(controller.press(.heldArrowRight, owner: first))
+        #expect(controller.releaseAll(sourceID: firstSource))
+        #expect(posted.map(\.0) == [123, 123, 124, 124])
+        #expect(posted.map(\.1) == [true, false, true, false])
+    }
+
+    @Test func heldArrowControllerRequiresAccessibilityBeforeKeyDown() {
+        var posted = false
+        let controller = KeyboardInjector.HeldArrowKeyController(
+            accessibilityTrusted: { false },
+            keyStatePoster: { _, _, _ in
+                posted = true
+                return true
+            }
+        )
+        let owner = KeyboardInjector.HeldArrowOwner(sourceID: UUID(), button: .ok)
+
+        #expect(!controller.press(.heldArrowDown, owner: owner))
+        #expect(!posted)
+        #expect(controller.activeAction(for: owner) == nil)
+        #expect(!KeyboardInjector.send(
+            .heldArrowDown,
+            accessibilityTrusted: { true },
+            keyStatePoster: { _, _, _ in
+                posted = true
+                return true
+            }
+        ))
+        #expect(!posted)
+    }
+
+    @Test func heldArrowControllerRetainsOwnerUntilAKeyUpRetrySucceeds() {
+        var postedStates: [Bool] = []
+        var shouldFailNextKeyUp = true
+        let sourceID = UUID()
+        let owner = KeyboardInjector.HeldArrowOwner(sourceID: sourceID, button: .ok)
+        let controller = KeyboardInjector.HeldArrowKeyController(
+            accessibilityTrusted: { true },
+            keyStatePoster: { _, isDown, _ in
+                postedStates.append(isDown)
+                if !isDown, shouldFailNextKeyUp {
+                    shouldFailNextKeyUp = false
+                    return false
+                }
+                return true
+            }
+        )
+
+        #expect(controller.press(.heldArrowLeft, owner: owner))
+        #expect(!controller.release(owner: owner))
+        #expect(controller.activeAction(for: owner) == .heldArrowLeft)
+        #expect(controller.releaseAll(sourceID: sourceID))
+        #expect(controller.activeAction(for: owner) == nil)
+        #expect(postedStates == [true, false, false])
+    }
+
+    @Test func mobileButtonEventsHoldUntilReleaseAndAppStopCancelsEveryOwner() throws {
+        let suiteName = "RemoteButtonsTests.mobileHeldArrows.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.setAction(.heldArrowRight, for: .ok, trigger: .singleClick)
+        settings.setAction(.escape, for: .ok, trigger: .longPress)
+        var posted: [(CGKeyCode, Bool)] = []
+        let controller = KeyboardInjector.HeldArrowKeyController(
+            accessibilityTrusted: { true },
+            keyStatePoster: { code, isDown, _ in
+                posted.append((code, isDown))
+                return true
+            }
+        )
+        let model = BridgeAppModel(
+            settings: settings,
+            heldArrowKeyController: controller
+        )
+
+        #expect(model.handleMobileButtonEvent(.ok, phase: .press, source: .nearbyPhone))
+        #expect(model.handleMobileButtonEvent(.ok, phase: .press, source: .webRemote))
+        #expect(posted.map(\.0) == [124])
+        #expect(posted.map(\.1) == [true])
+        #expect(model.handleMobileButtonEvent(.ok, phase: .release, source: .nearbyPhone))
+        #expect(posted.map(\.0) == [124])
+        #expect(posted.map(\.1) == [true])
+        #expect(model.handleMobileButtonEvent(.ok, phase: .release, source: .webRemote))
+        #expect(posted.map(\.0) == [124, 124])
+        #expect(posted.map(\.1) == [true, false])
+
+        #expect(model.handleMobileButtonEvent(.ok, phase: .press, source: .webRemote))
+        model.stop()
+        #expect(posted.suffix(2).map(\.0) == [124, 124])
+        #expect(posted.suffix(2).map(\.1) == [true, false])
+    }
+
+    @Test func nearbyPhoneAndWatchKeepIndependentHeldArrowOwnersAndCancelSafely() throws {
+        let suiteName = "RemoteButtonsTests.mobileHeldArrowTransports.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.setAction(.heldArrowDown, for: .ok, trigger: .singleClick)
+        var posted: [(CGKeyCode, Bool)] = []
+        let controller = KeyboardInjector.HeldArrowKeyController(
+            accessibilityTrusted: { true },
+            keyStatePoster: { code, isDown, _ in
+                posted.append((code, isDown))
+                return true
+            }
+        )
+        let model = BridgeAppModel(
+            settings: settings,
+            heldArrowKeyController: controller
+        )
+
+        #expect(model.handleMobileButtonEvent(
+            .ok,
+            phase: .press,
+            transport: .nearbyPhone
+        ))
+        #expect(model.handleMobileButtonEvent(
+            .ok,
+            phase: .press,
+            transport: .nearbyWatch
+        ))
+        #expect(posted.map(\.0) == [125])
+        #expect(posted.map(\.1) == [true])
+
+        #expect(model.handleMobileButtonEvent(
+            .ok,
+            phase: .release,
+            transport: .nearbyPhone
+        ))
+        #expect(posted.map(\.1) == [true])
+        #expect(model.handleMobileButtonEvent(
+            .ok,
+            phase: .release,
+            transport: .nearbyWatch
+        ))
+        #expect(posted.map(\.0) == [125, 125])
+        #expect(posted.map(\.1) == [true, false])
+
+        #expect(model.handleMobileButtonEvent(
+            .ok,
+            phase: .press,
+            transport: .nearbyPhone
+        ))
+        model.cancelHeldArrowInput(reason: "accessibility_permission_revoked")
+        #expect(posted.suffix(2).map(\.0) == [125, 125])
+        #expect(posted.suffix(2).map(\.1) == [true, false])
+        #expect(model.handleMobileButtonEvent(
+            .ok,
+            phase: .release,
+            transport: .nearbyPhone
+        ))
+        #expect(posted.count == 4)
+    }
+
+    @Test func physicalHIDHeldArrowUsesReportDownUpAndSkipsSecondaryGesture() throws {
+        let suiteName = "RemoteButtonsTests.hidHeldArrow.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.customMappingEnabled = true
+        settings.setAction(.heldArrowUp, for: .ok, trigger: .singleClick)
+        settings.setAction(.escape, for: .ok, trigger: .longPress)
+        let profileID = try #require(settings.selectedRemoteProfileID)
+        var posted: [(CGKeyCode, Bool)] = []
+        var performedActions: [ButtonAction] = []
+        let controller = KeyboardInjector.HeldArrowKeyController(
+            accessibilityTrusted: { true },
+            keyStatePoster: { code, isDown, _ in
+                posted.append((code, isDown))
+                return true
+            }
+        )
+        let monitor = HIDRemoteMonitor(
+            settings: settings,
+            profileID: profileID,
+            ownsEventSuppressor: false,
+            runtimePermissions: { true },
+            actionPerformer: { _, _, configured in
+                performedActions.append(configured.action)
+                return true
+            },
+            frontmostBundleIdentifier: { PresetApplication.codex.bundleIdentifier },
+            heldArrowKeyController: controller
+        )
+        monitor.connectSimulatedDevice(fingerprint: "held-arrow", profileID: profileID)
+        let press = Data([0x28, 0, 0, 0, 0, 0])
+        let release = Data(repeating: 0, count: press.count)
+
+        monitor.handleSimulatedReport(reportID: 1, data: press)
+        #expect(posted.map(\.0) == [126])
+        #expect(posted.map(\.1) == [true])
+        #expect(performedActions.isEmpty)
+        monitor.handleSimulatedReport(reportID: 1, data: release)
+        #expect(posted.map(\.0) == [126, 126])
+        #expect(posted.map(\.1) == [true, false])
+        #expect(performedActions.isEmpty)
+    }
+
+    @Test func singleClickMacroOverrideKeepsPriorityOverHeldArrowLifecycle() throws {
+        let suiteName = "RemoteButtonsTests.heldArrowMacroPriority.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.customMappingEnabled = true
+        settings.setAction(.heldArrowUp, for: .ok, trigger: .singleClick)
+        let profileID = try #require(settings.selectedRemoteProfileID)
+        var posted: [(CGKeyCode, Bool)] = []
+        var macroTriggers: [ButtonTrigger] = []
+        let controller = KeyboardInjector.HeldArrowKeyController(
+            accessibilityTrusted: { true },
+            keyStatePoster: { code, isDown, _ in
+                posted.append((code, isDown))
+                return true
+            }
+        )
+        let monitor = HIDRemoteMonitor(
+            settings: settings,
+            profileID: profileID,
+            ownsEventSuppressor: false,
+            runtimePermissions: { true },
+            actionPerformer: { _, _, _ in false },
+            overrideActionPerformer: { _, button, trigger in
+                guard button == .ok, trigger == .singleClick else { return false }
+                macroTriggers.append(trigger)
+                return true
+            },
+            hasOverrideBinding: { _, button, trigger in
+                button == .ok && trigger == .singleClick
+            },
+            frontmostBundleIdentifier: { PresetApplication.codex.bundleIdentifier },
+            heldArrowKeyController: controller
+        )
+        monitor.connectSimulatedDevice(fingerprint: "held-macro", profileID: profileID)
+        let press = Data([0x28, 0, 0, 0, 0, 0])
+        let release = Data(repeating: 0, count: press.count)
+
+        monitor.handleSimulatedReport(reportID: 1, data: press)
+        monitor.handleSimulatedReport(reportID: 1, data: release)
+
+        #expect(macroTriggers == [.singleClick])
+        #expect(posted.isEmpty)
+    }
+
+    @Test func twoPhysicalHIDOwnersReleaseHeldArrowOnlyAfterBothDisconnect() throws {
+        let suiteName = "RemoteButtonsTests.sharedHIDHeldArrow.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let settings = AppSettings(defaults: defaults)
+        settings.customMappingEnabled = true
+        settings.setAction(.heldArrowLeft, for: .menu)
+        let profileID = try #require(settings.selectedRemoteProfileID)
+        var posted: [(CGKeyCode, Bool)] = []
+        let controller = KeyboardInjector.HeldArrowKeyController(
+            accessibilityTrusted: { true },
+            keyStatePoster: { code, isDown, _ in
+                posted.append((code, isDown))
+                return true
+            }
+        )
+        let makeMonitor = {
+            HIDRemoteMonitor(
+                settings: settings,
+                profileID: profileID,
+                ownsEventSuppressor: false,
+                runtimePermissions: { true },
+                actionPerformer: { _, _, _ in true },
+                frontmostBundleIdentifier: { PresetApplication.codex.bundleIdentifier },
+                heldArrowKeyController: controller
+            )
+        }
+        let first = makeMonitor()
+        let second = makeMonitor()
+        first.connectSimulatedDevice(fingerprint: "held-a", profileID: profileID)
+        second.connectSimulatedDevice(fingerprint: "held-b", profileID: profileID)
+        let usage = RemoteButton.menu.hidUsage
+        let press = Data([
+            UInt8(usage & 0x00FF), UInt8((usage & 0xFF00) >> 8), 0, 0, 0, 0,
+        ])
+
+        first.handleSimulatedReport(reportID: 1, data: press)
+        second.handleSimulatedReport(reportID: 1, data: press)
+        #expect(posted.map(\.0) == [123])
+        #expect(posted.map(\.1) == [true])
+        first.disconnectSimulatedDevice()
+        #expect(posted.map(\.1) == [true])
+        second.disconnectSimulatedDevice()
+        #expect(posted.map(\.0) == [123, 123])
+        #expect(posted.map(\.1) == [true, false])
+    }
+
     @Test func focusInputIsANonRepeatingCustomAction() {
         #expect(ButtonAction.focusInput.category == .custom)
         #expect(!ButtonAction.focusInput.allowsRepeat)

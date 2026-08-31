@@ -22,6 +22,87 @@ enum KeyboardInjector {
     typealias KeyStatePoster = (CGKeyCode, Bool, CGEventFlags) -> Bool
     typealias ScrollPoster = (Int32) -> Void
 
+    struct HeldArrowOwner: Hashable {
+        let sourceID: UUID
+        let button: RemoteButton
+    }
+
+    final class HeldArrowKeyController {
+        private let accessibilityTrusted: () -> Bool
+        private let keyStatePoster: KeyStatePoster
+        private var actionsByOwner: [HeldArrowOwner: ButtonAction] = [:]
+        private var ownersByKeyCode: [CGKeyCode: Set<HeldArrowOwner>] = [:]
+
+        init(
+            accessibilityTrusted: @escaping () -> Bool = { KeyboardInjector.isAccessibilityTrusted },
+            keyStatePoster: @escaping KeyStatePoster = KeyboardInjector.postKeyState
+        ) {
+            self.accessibilityTrusted = accessibilityTrusted
+            self.keyStatePoster = keyStatePoster
+        }
+
+        @discardableResult
+        func press(_ action: ButtonAction, owner: HeldArrowOwner) -> Bool {
+            guard let keyCode = action.heldArrowKeyCode else { return false }
+            if actionsByOwner[owner] == action { return true }
+            if actionsByOwner[owner] != nil, !release(owner: owner) { return false }
+            guard accessibilityTrusted() else { return false }
+
+            var owners = ownersByKeyCode[keyCode] ?? []
+            if owners.isEmpty, !keyStatePoster(keyCode, true, []) { return false }
+            owners.insert(owner)
+            ownersByKeyCode[keyCode] = owners
+            actionsByOwner[owner] = action
+            return true
+        }
+
+        @discardableResult
+        func release(owner: HeldArrowOwner) -> Bool {
+            guard let action = actionsByOwner[owner],
+                  let keyCode = action.heldArrowKeyCode
+            else { return true }
+
+            var owners = ownersByKeyCode[keyCode] ?? []
+            let isLastOwner = owners == [owner]
+            if isLastOwner, !keyStatePoster(keyCode, false, []) { return false }
+
+            owners.remove(owner)
+            if owners.isEmpty {
+                ownersByKeyCode.removeValue(forKey: keyCode)
+            } else {
+                ownersByKeyCode[keyCode] = owners
+            }
+            actionsByOwner.removeValue(forKey: owner)
+            return true
+        }
+
+        @discardableResult
+        func releaseAll(sourceID: UUID) -> Bool {
+            let owners = actionsByOwner.keys.filter { $0.sourceID == sourceID }
+            var releasedAll = true
+            for owner in owners {
+                let released = release(owner: owner)
+                releasedAll = released && releasedAll
+            }
+            return releasedAll
+        }
+
+        @discardableResult
+        func releaseAll() -> Bool {
+            let owners = Array(actionsByOwner.keys)
+            var releasedAll = true
+            for owner in owners {
+                let released = release(owner: owner)
+                releasedAll = released && releasedAll
+            }
+            return releasedAll
+        }
+
+        func activeAction(for owner: HeldArrowOwner) -> ButtonAction? {
+            actionsByOwner[owner]
+        }
+    }
+
     final class AppSwitcherSession {
         private let keyStatePoster: KeyStatePoster
         private(set) var isActive = false
@@ -316,6 +397,11 @@ enum KeyboardInjector {
             keyPoster(123, [])
         case .arrowRight:
             keyPoster(124, [])
+        case .heldArrowUp, .heldArrowDown, .heldArrowLeft, .heldArrowRight:
+            AppLogger.shared.write(
+                "HELD ARROW ignored action=\(action.rawValue) reason=press_release_lifecycle_required"
+            )
+            return false
         case .scrollUp:
             scrollPoster(scrollLineCount)
         case .scrollDown:

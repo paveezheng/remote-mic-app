@@ -116,6 +116,10 @@
 "action.arrow_down" = "Arrow Down";
 "action.arrow_left" = "Arrow Left";
 "action.arrow_right" = "Arrow Right";
+"action.held_arrow_up" = "Hold ↑";
+"action.held_arrow_down" = "Hold ↓";
+"action.held_arrow_left" = "Hold ←";
+"action.held_arrow_right" = "Hold →";
 "action.scroll_up" = "Scroll Up";
 "action.scroll_down" = "Scroll Down";
 "action.delete_backspace" = "Delete (Backspace)";
@@ -335,6 +339,7 @@
 "button_mapping.voice_button.detail" = "Hold to talk. Choose Fn/Globe, Left Command, or Right Command hold; this is separate from regular button actions.";
 "button_mapping.action.not_set" = "Not Set";
 "button_mapping.single_click.help" = "Runs after one press. It waits briefly when a double-click action is set.";
+"button_mapping.held_arrow.effect" = "Holds the arrow key for exactly as long as this remote button is held. Double-click and long-press actions on this button are paused.";
 "button_mapping.double_click.effect" = "Single-click waits briefly to distinguish a double-click, and hold-to-repeat is disabled.";
 "button_mapping.long_press.effect" = "Setting a long-press action disables hold-to-repeat for this button.";
 "button_mapping.rapid_press" = "Allow Rapid Repeated Presses";

@@ -116,6 +116,10 @@
 "action.arrow_down" = "方向下";
 "action.arrow_left" = "方向左";
 "action.arrow_right" = "方向右";
+"action.held_arrow_up" = "按住 ↑";
+"action.held_arrow_down" = "按住 ↓";
+"action.held_arrow_left" = "按住 ←";
+"action.held_arrow_right" = "按住 →";
 "action.scroll_up" = "向上滚动";
 "action.scroll_down" = "向下滚动";
 "action.delete_backspace" = "Delete（退格）";
@@ -335,6 +339,7 @@
 "button_mapping.voice_button.detail" = "按住说话；可选择 Fn/地球键、左 Command 或右 Command 长按，不参与普通按键动作映射。";
 "button_mapping.action.not_set" = "未设置";
 "button_mapping.single_click.help" = "按一下立即执行；设置双击后会稍等片刻再确认。";
+"button_mapping.held_arrow.effect" = "遥控器按住多久，方向键就保持多久；这个按键已有的双击和长按动作会暂停执行。";
 "button_mapping.double_click.effect" = "单击会稍等片刻以区分双击；按住重复同时停用。";
 "button_mapping.long_press.effect" = "设置长按后，该按键的按住重复会停用。";
 "button_mapping.rapid_press" = "允许连续快速按";

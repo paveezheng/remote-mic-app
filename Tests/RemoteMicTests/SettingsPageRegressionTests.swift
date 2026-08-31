@@ -196,6 +196,45 @@ struct SettingsPageRegressionTests {
         #expect(mappingSource.contains(".fixedSize(horizontal: true, vertical: false)"))
     }
 
+    @Test func heldArrowActionsStayInTheFlatSingleClickEditorAndScreenshotGate() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let settingsSource = try String(
+            contentsOf: root.appendingPathComponent("Sources/RemoteMic/SettingsView.swift"),
+            encoding: .utf8
+        )
+        let rendererSource = try String(
+            contentsOf: root.appendingPathComponent(
+                "Sources/RemoteMic/SettingsScreenshotRenderer.swift"
+            ),
+            encoding: .utf8
+        )
+
+        #expect(settingsSource.contains("ButtonAction.pickerActions("))
+        #expect(settingsSource.contains("trigger: trigger"))
+        #expect(settingsSource.contains("configured.action.isHeldArrow"))
+        #expect(settingsSource.contains("!configured.action.isHeldArrow"))
+        let help = try #require(settingsSource.range(
+            of: "Text(\"button_mapping.held_arrow.effect\")"
+        ))
+        let helpBlock = settingsSource[help.lowerBound...].prefix(220)
+        #expect(helpBlock.contains(".font(.system(size: 12))"))
+        #expect(!helpBlock.contains(".minimumScaleFactor"))
+        #expect(rendererSource.contains("REMOTE_MIC_SETTINGS_SCREENSHOT_MAPPING_ACTION"))
+        #expect(rendererSource.contains("initialMappingEditingButton"))
+
+        let modelSource = try String(
+            contentsOf: root.appendingPathComponent("Sources/RemoteMic/BridgeAppModel.swift"),
+            encoding: .utf8
+        )
+        #expect(modelSource.contains(
+            "cancelHeldArrowInput(reason: \"accessibility_permission_revoked\")"
+        ))
+        #expect(modelSource.contains("transport: .nearbyWatch"))
+    }
+
     @Test func mappingFooterUsesCompactLayoutAtMinimumWindowWidth() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()

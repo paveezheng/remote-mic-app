@@ -176,8 +176,34 @@ struct MobileVoiceLifecycleState {
     }
 }
 
+enum MobileButtonEventTransport: String, CaseIterable, Hashable {
+    case nearbyPhone = "nearby_phone"
+    case nearbyWatch = "nearby_watch"
+    case webRemote = "web_remote"
+    case bluetoothRemote = "bluetooth_remote"
+    case unknown
+
+    init(usageEventSource: UsageEventSource) {
+        switch usageEventSource {
+        case .nearbyPhone: self = .nearbyPhone
+        case .webRemote: self = .webRemote
+        case .bluetoothRemote: self = .bluetoothRemote
+        case .unknown: self = .unknown
+        }
+    }
+
+    var usageEventSource: UsageEventSource {
+        switch self {
+        case .nearbyPhone, .nearbyWatch: return .nearbyPhone
+        case .webRemote: return .webRemote
+        case .bluetoothRemote: return .bluetoothRemote
+        case .unknown: return .unknown
+        }
+    }
+}
+
 private struct MobileButtonGestureKey: Hashable {
-    let source: UsageEventSource
+    let source: MobileButtonEventTransport
     let button: RemoteButton
 }
 
@@ -448,7 +474,14 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
     private var phoneApprovalAlert: NSAlert?
     private var webApprovalAlert: NSAlert?
     private var remoteButtonTitles: [String: String] = [:]
-    private var mobileButtonGestureRecognizers: [UsageEventSource: RemoteButtonGestureRecognizer] = [:]
+    private let heldArrowKeyController: KeyboardInjector.HeldArrowKeyController
+    private let mobileHeldArrowSourceIDs = Dictionary(
+        uniqueKeysWithValues: MobileButtonEventTransport.allCases.map { ($0, UUID()) }
+    )
+    private var mobileHeldArrowActions: [MobileButtonGestureKey: ButtonAction] = [:]
+    private var mobileButtonGestureRecognizers: [
+        MobileButtonEventTransport: RemoteButtonGestureRecognizer
+    ] = [:]
     private var mobileDoubleClickTimers: [MobileButtonGestureKey: DispatchSourceTimer] = [:]
     private var mobileLongPressTimers: [MobileButtonGestureKey: DispatchSourceTimer] = [:]
     private var bluetoothBridges: [UUID: XiaomiBluetoothBridge] = [:]
@@ -508,7 +541,8 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
         rc003VoiceExtensionTestEnabled: Bool =
             ProcessInfo.processInfo.arguments.contains("--rc003-voice-extension-test") ||
             (Bundle.main.object(forInfoDictionaryKey: "RC003VoiceExtensionTestEnabled") as? Bool == true),
-        recordingAssetStore: RecordingAssetStore = RecordingAssetStore()
+        recordingAssetStore: RecordingAssetStore = RecordingAssetStore(),
+        heldArrowKeyController: KeyboardInjector.HeldArrowKeyController = .init()
     ) {
         self.settings = settings
         self.privateFeature = privateFeature
@@ -517,6 +551,7 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
         self.transcriptArchiveStore = transcriptArchiveStore
         self.rc003VoiceExtensionTestEnabled = rc003VoiceExtensionTestEnabled
         self.recordingAssetStore = recordingAssetStore
+        self.heldArrowKeyController = heldArrowKeyController
         audioDevices = initialAudioDevices
         audioOutput.onConfigurationChange = { [weak self] in
             self?.scheduleAudioRecovery(reason: "engine_configuration_change")
@@ -573,13 +608,13 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
                 completion(self?.handleMobileButtonEvent(
                     button,
                     phase: phase,
-                    source: .nearbyPhone
+                    transport: .nearbyPhone
                 ) ?? false)
             }
         }
         phoneRemoteServer.onButtonEventsReset = { [weak self] in
             DispatchQueue.main.async {
-                self?.resetMobileButtonGestures(source: .nearbyPhone)
+                self?.resetMobileButtonGestures(transport: .nearbyPhone)
             }
         }
         phoneRemoteServer.onVoiceStartResult = { [weak self] completion in
@@ -651,13 +686,13 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
                 completion(self?.handleMobileButtonEvent(
                     button,
                     phase: phase,
-                    source: .nearbyPhone
+                    transport: .nearbyWatch
                 ) ?? false)
             }
         }
         watchBluetoothServer.onButtonEventsReset = { [weak self] in
             DispatchQueue.main.async {
-                self?.resetMobileButtonGestures(source: .nearbyPhone)
+                self?.resetMobileButtonGestures(transport: .nearbyWatch)
             }
         }
         watchBluetoothServer.onVoiceStartResult = { [weak self] completion in
@@ -723,13 +758,13 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
                 completion(self?.handleMobileButtonEvent(
                     button,
                     phase: phase,
-                    source: .webRemote
+                    transport: .webRemote
                 ) ?? false)
             }
         }
         webRemoteClient.onButtonEventsReset = { [weak self] in
             DispatchQueue.main.async {
-                self?.resetMobileButtonGestures(source: .webRemote)
+                self?.resetMobileButtonGestures(transport: .webRemote)
             }
         }
         webRemoteClient.onVoiceStart = { [weak self] completion in
@@ -792,6 +827,7 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
         transcriptCaptureCoordinator.cancel()
         recordingAssetCoordinator.cancel(reason: "app_stop")
         stopRecordingPlayback()
+        releaseAllHeldArrows(reason: "app_stop")
         guard started else { return }
         started = false
         cancelHIDMappingRecovery(reason: "app_stop")
@@ -1211,6 +1247,8 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
 
     func disablePhoneRemoteConnection() {
         guard isPhoneRemoteConnectionEnabled else { return }
+        releaseMobileHeldArrows(transport: .nearbyPhone, reason: "disabled_by_user")
+        releaseMobileHeldArrows(transport: .nearbyWatch, reason: "disabled_by_user")
         isPhoneRemoteConnectionEnabled = false
         isPhoneRemoteConnected = false
         isWatchRemoteConnected = false
@@ -1261,6 +1299,7 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
     }
 
     func disableWebRemoteConnection() {
+        releaseMobileHeldArrows(transport: .webRemote, reason: "disabled_by_user")
         webRemoteClient.stop()
         AppLogger.shared.write("WEB REMOTE disabled_by_user")
     }
@@ -1712,6 +1751,7 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
         let permissionSnapshot = HIDPermissionSnapshot.current
         appliedHIDPermissionSnapshot = permissionSnapshot
         if !permissionSnapshot.accessibilityGranted {
+            cancelHeldArrowInput(reason: "accessibility_permission_revoked")
             _ = releaseVoiceKeyIfNeeded()
         }
         if started, permissionSnapshot.inputMonitoringGranted {
@@ -1723,6 +1763,7 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
             )
         }
         if !settings.customMappingEnabled {
+            cancelHeldArrowInput(reason: "mapping_disabled")
             stopLongRecording(reason: "mapping_disabled")
         }
         if !settings.experimentalContinuousRecordingEnabled {
@@ -1985,7 +2026,8 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
                     button: button,
                     trigger: trigger
                 ) == true
-            }
+            },
+            heldArrowKeyController: heldArrowKeyController
         )
         monitor.onStatus = { [weak self, weak monitor] value in
             guard let self, let monitor else { return }
@@ -2063,6 +2105,7 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
     }
 
     func importConfiguration(from data: Data) throws {
+        cancelHeldArrowInput(reason: "configuration_import")
         let changedVoiceKeyConfiguration: Bool
         do {
             changedVoiceKeyConfiguration = try Self.importConfiguration(
@@ -2755,11 +2798,32 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
         )
     }
 
-    private func handleMobileButtonEvent(
+    func handleMobileButtonEvent(
         _ button: RemoteButton,
         phase: RemoteButtonPhase,
         source: UsageEventSource
     ) -> Bool {
+        handleMobileButtonEvent(
+            button,
+            phase: phase,
+            transport: MobileButtonEventTransport(usageEventSource: source)
+        )
+    }
+
+    func handleMobileButtonEvent(
+        _ button: RemoteButton,
+        phase: RemoteButtonPhase,
+        transport: MobileButtonEventTransport
+    ) -> Bool {
+        let source = transport.usageEventSource
+        let heldArrowKey = MobileButtonGestureKey(source: transport, button: button)
+        if phase == .release, mobileHeldArrowActions[heldArrowKey] != nil {
+            return endMobileHeldArrow(
+                for: button,
+                transport: transport,
+                reason: "remote_release"
+            )
+        }
         if macroFeature.isEditorActive {
             if phase == .press {
                 macroFeature.noteButtonInteraction(button: button)
@@ -2769,6 +2833,26 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
                     "path=binding_editor_capture"
             )
             return true
+        }
+        if phase == .press {
+            let action = settings.configuredAction(
+                for: button,
+                trigger: .singleClick
+            ).action
+            let hasSingleClickOverride = macroFeature.hasActiveBinding(
+                profileID: settings.selectedRemoteProfileID,
+                button: button,
+                trigger: .singleClick
+            )
+            if action.shouldBeginHeldLifecycle(
+                hasSingleClickOverride: hasSingleClickOverride
+            ) {
+                return beginMobileHeldArrow(
+                    action,
+                    for: button,
+                    transport: transport
+                )
+            }
         }
         let profileID = settings.selectedRemoteProfileID
         let recognizesDoubleClick = settings.configuredAction(
@@ -2788,7 +2872,8 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
             trigger: .longPress
         )
 
-        var recognizer = mobileButtonGestureRecognizers[source] ?? RemoteButtonGestureRecognizer()
+        var recognizer = mobileButtonGestureRecognizers[transport]
+            ?? RemoteButtonGestureRecognizer()
         if phase == .press,
            !recognizesDoubleClick,
            !recognizesLongPress,
@@ -2806,28 +2891,29 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
             recognizesDoubleClick: recognizesDoubleClick,
             recognizesLongPress: recognizesLongPress
         )
-        mobileButtonGestureRecognizers[source] = recognizer
-        return processMobileGestureCommands(commands, source: source)
+        mobileButtonGestureRecognizers[transport] = recognizer
+        return processMobileGestureCommands(commands, transport: transport)
     }
 
     private func processMobileGestureCommands(
         _ commands: [RemoteButtonGestureRecognizer.Command],
-        source: UsageEventSource
+        transport: MobileButtonEventTransport
     ) -> Bool {
+        let source = transport.usageEventSource
         for command in commands {
             switch command {
             case let .scheduleDoubleClickTimeout(button):
-                scheduleMobileDoubleClickTimeout(for: button, source: source)
+                scheduleMobileDoubleClickTimeout(for: button, transport: transport)
             case let .cancelDoubleClickTimeout(button):
                 mobileDoubleClickTimers.removeValue(forKey: .init(
-                    source: source,
+                    source: transport,
                     button: button
                 ))?.cancel()
             case let .scheduleLongPressTimeout(button):
-                scheduleMobileLongPressTimeout(for: button, source: source)
+                scheduleMobileLongPressTimeout(for: button, transport: transport)
             case let .cancelLongPressTimeout(button):
                 mobileLongPressTimers.removeValue(forKey: .init(
-                    source: source,
+                    source: transport,
                     button: button
                 ))?.cancel()
             case let .trigger(button, trigger):
@@ -2843,19 +2929,19 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
 
     private func scheduleMobileDoubleClickTimeout(
         for button: RemoteButton,
-        source: UsageEventSource
+        transport: MobileButtonEventTransport
     ) {
-        let key = MobileButtonGestureKey(source: source, button: button)
+        let key = MobileButtonGestureKey(source: transport, button: button)
         mobileDoubleClickTimers.removeValue(forKey: key)?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(300))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             mobileDoubleClickTimers.removeValue(forKey: key)
-            guard var recognizer = mobileButtonGestureRecognizers[source] else { return }
+            guard var recognizer = mobileButtonGestureRecognizers[transport] else { return }
             let commands = recognizer.doubleClickTimedOut(button)
-            mobileButtonGestureRecognizers[source] = recognizer
-            _ = processMobileGestureCommands(commands, source: source)
+            mobileButtonGestureRecognizers[transport] = recognizer
+            _ = processMobileGestureCommands(commands, transport: transport)
         }
         mobileDoubleClickTimers[key] = timer
         timer.resume()
@@ -2863,34 +2949,35 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
 
     private func scheduleMobileLongPressTimeout(
         for button: RemoteButton,
-        source: UsageEventSource
+        transport: MobileButtonEventTransport
     ) {
-        let key = MobileButtonGestureKey(source: source, button: button)
+        let key = MobileButtonGestureKey(source: transport, button: button)
         mobileLongPressTimers.removeValue(forKey: key)?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(550))
         timer.setEventHandler { [weak self] in
             guard let self else { return }
             mobileLongPressTimers.removeValue(forKey: key)
-            guard var recognizer = mobileButtonGestureRecognizers[source] else { return }
+            guard var recognizer = mobileButtonGestureRecognizers[transport] else { return }
             let commands = recognizer.longPressTimedOut(button)
-            mobileButtonGestureRecognizers[source] = recognizer
-            _ = processMobileGestureCommands(commands, source: source)
+            mobileButtonGestureRecognizers[transport] = recognizer
+            _ = processMobileGestureCommands(commands, transport: transport)
         }
         mobileLongPressTimers[key] = timer
         timer.resume()
     }
 
-    private func resetMobileButtonGestures(source: UsageEventSource) {
-        let doubleClickKeys = mobileDoubleClickTimers.keys.filter { $0.source == source }
+    private func resetMobileButtonGestures(transport: MobileButtonEventTransport) {
+        releaseMobileHeldArrows(transport: transport, reason: "button_events_reset")
+        let doubleClickKeys = mobileDoubleClickTimers.keys.filter { $0.source == transport }
         doubleClickKeys.forEach {
             mobileDoubleClickTimers.removeValue(forKey: $0)?.cancel()
         }
-        let longPressKeys = mobileLongPressTimers.keys.filter { $0.source == source }
+        let longPressKeys = mobileLongPressTimers.keys.filter { $0.source == transport }
         longPressKeys.forEach {
             mobileLongPressTimers.removeValue(forKey: $0)?.cancel()
         }
-        mobileButtonGestureRecognizers.removeValue(forKey: source)
+        mobileButtonGestureRecognizers.removeValue(forKey: transport)
     }
 
     private func performMobileConfiguredAction(
@@ -2910,6 +2997,14 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
             return true
         }
         let configured = settings.configuredAction(for: button, trigger: trigger)
+        if configured.action.isHeldArrow {
+            AppLogger.shared.write(
+                "PHONE REMOTE button=\(button.rawValue) trigger=\(trigger.rawValue) " +
+                    "action=\(configured.action.rawValue) handled=false " +
+                    "reason=press_release_lifecycle_required"
+            )
+            return false
+        }
         if configured.action.isAppInternal {
             let handled = performInternalAction(configured.action)
             if handled {
@@ -2934,6 +3029,96 @@ final class BridgeAppModel: ObservableObject, XiaomiBluetoothBridgeDelegate {
                 "action=\(configured.action.rawValue)"
         )
         return true
+    }
+
+    private func mobileHeldArrowOwner(
+        for button: RemoteButton,
+        transport: MobileButtonEventTransport
+    ) -> KeyboardInjector.HeldArrowOwner {
+        .init(
+            sourceID: mobileHeldArrowSourceIDs[transport]!,
+            button: button
+        )
+    }
+
+    private func beginMobileHeldArrow(
+        _ action: ButtonAction,
+        for button: RemoteButton,
+        transport: MobileButtonEventTransport
+    ) -> Bool {
+        let source = transport.usageEventSource
+        let key = MobileButtonGestureKey(source: transport, button: button)
+        if mobileHeldArrowActions[key] != nil,
+           !endMobileHeldArrow(for: button, transport: transport, reason: "retrigger") {
+            return false
+        }
+        let submitted = heldArrowKeyController.press(
+            action,
+            owner: mobileHeldArrowOwner(for: button, transport: transport)
+        )
+        guard submitted else {
+            _ = KeyboardInjector.requestAccessibilityAccess()
+            return false
+        }
+        mobileHeldArrowActions[key] = action
+        settings.recordButtonPress(control: .remoteButton(button), source: source)
+        AppLogger.shared.write(
+            "PHONE REMOTE button=\(button.rawValue) trigger=singleClick " +
+                "action=\(action.rawValue) phase=down"
+        )
+        return true
+    }
+
+    private func endMobileHeldArrow(
+        for button: RemoteButton,
+        transport: MobileButtonEventTransport,
+        reason: String
+    ) -> Bool {
+        let key = MobileButtonGestureKey(source: transport, button: button)
+        guard let action = mobileHeldArrowActions[key] else { return true }
+        let submitted = heldArrowKeyController.release(
+            owner: mobileHeldArrowOwner(for: button, transport: transport)
+        )
+        AppLogger.shared.write(
+            "PHONE REMOTE button=\(button.rawValue) trigger=singleClick " +
+                "action=\(action.rawValue) phase=up reason=\(reason) success=\(submitted)"
+        )
+        if submitted {
+            mobileHeldArrowActions.removeValue(forKey: key)
+        }
+        return submitted
+    }
+
+    private func releaseMobileHeldArrows(
+        transport: MobileButtonEventTransport,
+        reason: String
+    ) {
+        let keys = mobileHeldArrowActions.keys.filter { $0.source == transport }
+        for key in keys {
+            _ = endMobileHeldArrow(
+                for: key.button,
+                transport: transport,
+                reason: reason
+            )
+        }
+        if let sourceID = mobileHeldArrowSourceIDs[transport] {
+            if heldArrowKeyController.releaseAll(sourceID: sourceID) {
+                mobileHeldArrowActions = mobileHeldArrowActions.filter {
+                    $0.key.source != transport
+                }
+            }
+        }
+    }
+
+    private func releaseAllHeldArrows(reason: String) {
+        for transport in MobileButtonEventTransport.allCases {
+            releaseMobileHeldArrows(transport: transport, reason: reason)
+        }
+        _ = heldArrowKeyController.releaseAll()
+    }
+
+    func cancelHeldArrowInput(reason: String) {
+        releaseAllHeldArrows(reason: reason)
     }
 
     private func performExternalConfiguredAction(_ configured: ConfiguredButtonAction) -> Bool {

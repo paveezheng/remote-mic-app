@@ -450,6 +450,10 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
     case arrowDown
     case arrowLeft
     case arrowRight
+    case heldArrowUp
+    case heldArrowDown
+    case heldArrowLeft
+    case heldArrowRight
     case scrollUp
     case scrollDown
     case deleteBackward
@@ -504,6 +508,10 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
         case .arrowDown: return localization.text("action.arrow_down")
         case .arrowLeft: return localization.text("action.arrow_left")
         case .arrowRight: return localization.text("action.arrow_right")
+        case .heldArrowUp: return localization.text("action.held_arrow_up")
+        case .heldArrowDown: return localization.text("action.held_arrow_down")
+        case .heldArrowLeft: return localization.text("action.held_arrow_left")
+        case .heldArrowRight: return localization.text("action.held_arrow_right")
         case .scrollUp: return localization.text("action.scroll_up")
         case .scrollDown: return localization.text("action.scroll_down")
         case .deleteBackward: return localization.text("action.delete_backspace")
@@ -561,7 +569,9 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
         case .disabled, .escape, .returnKey, .commandReturn, .shiftReturn, .commandCopy,
              .commandPaste, .commandClose, .commandQuit, .commandCut, .commandSelectAll,
              .commandUndo, .commandRedo, .commandFind, .commandSave, .commandDelete,
-             .arrowUp, .arrowDown, .arrowLeft, .arrowRight, .scrollUp, .scrollDown,
+             .arrowUp, .arrowDown, .arrowLeft, .arrowRight,
+             .heldArrowUp, .heldArrowDown, .heldArrowLeft, .heldArrowRight,
+             .scrollUp, .scrollDown,
              .deleteBackward:
             return .basicKeys
         case .showDesktop, .contextMenu, .appSwitcher, .volumeUp, .volumeDown, .volumeMute,
@@ -594,9 +604,31 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
             .commandFind,
             .commandSave,
             .commandDelete,
+            .heldArrowUp,
+            .heldArrowDown,
+            .heldArrowLeft,
+            .heldArrowRight,
             .previousCommandLeft,
             .nextCommandRight,
         ].contains(self) && presetApplication == nil && !isAppInternal
+    }
+
+    var heldArrowKeyCode: CGKeyCode? {
+        switch self {
+        case .heldArrowUp: return 126
+        case .heldArrowDown: return 125
+        case .heldArrowLeft: return 123
+        case .heldArrowRight: return 124
+        default: return nil
+        }
+    }
+
+    var isHeldArrow: Bool {
+        heldArrowKeyCode != nil
+    }
+
+    func shouldBeginHeldLifecycle(hasSingleClickOverride: Bool) -> Bool {
+        isHeldArrow && !hasSingleClickOverride
     }
 
     var isAppInternal: Bool {
@@ -610,9 +642,11 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
     static func pickerActions(
         installedBundleIdentifiers: Set<String>,
         current: ButtonAction,
-        experimentalContinuousRecordingEnabled: Bool
+        experimentalContinuousRecordingEnabled: Bool,
+        trigger: ButtonTrigger = .singleClick
     ) -> [ButtonAction] {
         allCases.filter { action in
+            guard trigger == .singleClick || !action.isHeldArrow else { return false }
             guard action.isEnabled(
                 experimentalContinuousRecordingEnabled: experimentalContinuousRecordingEnabled
             ) else {
