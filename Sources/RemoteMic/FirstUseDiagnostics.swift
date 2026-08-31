@@ -203,6 +203,7 @@ enum FirstUseEventKind: String, Codable {
     case blocked
     case retry
     case recovered
+    case skipped
     case completed
 }
 

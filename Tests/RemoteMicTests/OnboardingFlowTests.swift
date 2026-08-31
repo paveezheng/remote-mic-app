@@ -133,6 +133,23 @@ struct OnboardingFlowTests {
         #expect(viewSource.contains("Privacy_Bluetooth"))
     }
 
+    @Test func onboardingOffersAnExplicitSkipActionOutsideCapabilityGates() throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let viewSource = try String(
+            contentsOf: root.appendingPathComponent("Sources/RemoteMic/OnboardingView.swift"),
+            encoding: .utf8
+        )
+
+        #expect(viewSource.contains("Button(action: skipSetup)"))
+        #expect(viewSource.contains("onboarding.action.skip_setup"))
+        #expect(viewSource.contains("onboarding.action.skip_setup_help"))
+        #expect(viewSource.contains(".accessibilityIdentifier(\"onboarding.skip_setup\")"))
+        #expect(viewSource.contains("settings.skipOnboarding()"))
+    }
+
     @Test func mobileControlPathsUseOnDemandAudioWithoutWeakeningDeviceSelection() {
         var capabilities = OnboardingCapabilities(
             bluetoothGranted: true,
@@ -1015,6 +1032,43 @@ struct OnboardingFlowTests {
         #expect(restarted.action(for: .ok) == .escape)
     }
 
+    @Test func explicitSkipPersistsWithoutReportingValidationCompletion() throws {
+        let suiteName = "RemoteMicTests.Onboarding.Skip.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        settings.setOnboardingVoiceTool(.typeless)
+        settings.setOnboardingStep(.voiceTest)
+        settings.skipOnboarding()
+
+        #expect(settings.isOnboardingComplete)
+        #expect(settings.onboardingCompletedVersion == AppSettings.currentOnboardingVersion)
+        #expect(settings.onboardingStep == .complete)
+        #expect(settings.onboardingVoiceTool == .typeless)
+
+        let skippedEvent = try #require(settings.firstUseEvents.last)
+        #expect(skippedEvent.kind == .skipped)
+        #expect(skippedEvent.step == .voiceTest)
+        #expect(!settings.firstUseEvents.contains { $0.kind == .passed })
+        #expect(!settings.firstUseEvents.contains { $0.kind == .completed })
+
+        let resumed = AppSettings(defaults: defaults)
+        #expect(resumed.isOnboardingComplete)
+        #expect(resumed.onboardingStep == .complete)
+        #expect(resumed.firstUseEvents.last?.kind == .skipped)
+
+        let eventCount = resumed.firstUseEvents.count
+        resumed.skipOnboarding()
+        #expect(resumed.firstUseEvents.count == eventCount)
+
+        resumed.restartOnboarding()
+        let restarted = AppSettings(defaults: defaults)
+        #expect(!restarted.isOnboardingComplete)
+        #expect(restarted.onboardingStep == .welcome)
+        #expect(restarted.onboardingVoiceTool == .unselected)
+    }
+
     @Test func onboardingVoiceToolKeepsTheFnTapPreferenceInSync() throws {
         let suiteName = "RemoteMicTests.OnboardingFnTap.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -1050,7 +1104,7 @@ struct OnboardingFlowTests {
         ))
     }
 
-    @Test func existingInstallSkipsOnboardingWhileNewAndResumedFlowsRemainRequired() throws {
+    @Test func existingInstallMigrationCompletesOnboardingWhileFreshAndResumedFlowsRemainIncomplete() throws {
         let legacySuiteName = "RemoteMicTests.Onboarding.Legacy.\(UUID().uuidString)"
         let legacyDefaults = try #require(UserDefaults(suiteName: legacySuiteName))
         defer { legacyDefaults.removePersistentDomain(forName: legacySuiteName) }

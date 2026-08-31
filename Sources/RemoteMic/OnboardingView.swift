@@ -261,7 +261,16 @@ struct OnboardingView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-            HStack {
+            HStack(spacing: 16) {
+                Button(action: skipSetup) {
+                    Text(localization.text("onboarding.action.skip_setup"))
+                        .font(.system(size: 13, weight: .medium))
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.large)
+                .help(localization.text("onboarding.action.skip_setup_help"))
+                .accessibilityIdentifier("onboarding.skip_setup")
+
                 Spacer()
                 Button(action: continueFlow) {
                     Text(localization.text(primaryActionKey))
@@ -2544,6 +2553,10 @@ struct OnboardingView: View {
         if let next = settings.onboardingStep.next {
             settings.setOnboardingStep(next)
         }
+    }
+
+    private func skipSetup() {
+        settings.skipOnboarding()
     }
 
     private var previousStep: OnboardingStep? {

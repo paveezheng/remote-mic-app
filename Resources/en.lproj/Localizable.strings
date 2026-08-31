@@ -562,6 +562,8 @@
 "onboarding.action.start" = "Start Setup";
 "onboarding.action.continue" = "Continue";
 "onboarding.action.open_app" = "Open SayAll";
+"onboarding.action.skip_setup" = "Skip Setup";
+"onboarding.action.skip_setup_help" = "Open SayAll now. You can finish permissions and device setup later in SayAll settings.";
 "onboarding.welcome.title" = "Turn the device at hand into an always-ready wireless mic";
 "onboarding.welcome.detail" = "We’ll choose a control method, set up permissions and voice output, and run a real voice check so every part works on first use.";
 "onboarding.welcome.feature.voice" = "Hold the voice key and dictate in the tools you already use";

@@ -754,6 +754,15 @@ final class AppSettings: ObservableObject {
         onboardingCompletedVersion = Self.currentOnboardingVersion
     }
 
+    func skipOnboarding() {
+        guard !isOnboardingComplete else { return }
+        let skippedStep = onboardingStep
+        recordFirstUseEvent(.skipped, step: skippedStep)
+        AppLogger.shared.write("ONBOARDING SKIPPED step=\(skippedStep.rawValue)")
+        onboardingStep = .complete
+        onboardingCompletedVersion = Self.currentOnboardingVersion
+    }
+
     func restartOnboarding() {
         onboardingVoiceTool = .unselected
         onboardingRemoteAvailability = .unselected

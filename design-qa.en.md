@@ -5,6 +5,7 @@
 ## Review scope
 
 - Settings window: default and minimum size 860×700, freely resizable
+- First-use onboarding: approximately 1020×772, with no step number, total, percentage, or “continue later” action; a visually secondary “Skip Setup” action remains available in the footer.
 - Pages: Connection & Voice, Button Mapping, Statistics, Permissions & Privacy, and About
 - Each page header shows only its primary title, without a redundant subtitle.
 - Repository screenshots:
@@ -14,6 +15,7 @@
 
 ## Current implementation
 
+- The onboarding footer uses native macOS button hierarchy: the capability-gated Continue action remains prominent, while Skip Setup is a borderless secondary action available on every step. Skipping opens settings without reporting permissions, connection, audio, or transcription checks as passed, and no confirmation sheet or popover is added.
 - The settings UI uses a narrow sidebar, header, and layered content areas. The primary actions on all five pages remain available at the minimum window size. Pages remain scrollable without showing scroll bars.
 - Sidebar and selected-button states use low-opacity semantic-blue interactive glass.
 - It uses system fonts, semantic type sizes, and system colors, following light/dark appearance, reduced transparency, and increased contrast.
@@ -42,9 +44,12 @@
 ## Code locations
 
 - Window creation and minimum size: Sources/RemoteMic/RemoteMicApp.swift
+- Onboarding root, layout, and gating: Sources/RemoteMic/RemoteMicRootView.swift, Sources/RemoteMic/OnboardingView.swift, and Sources/RemoteMic/OnboardingFlow.swift
 - Layout, material, and remote hotspots: Sources/RemoteMic/SettingsView.swift
 - Physical-button activity state: Sources/RemoteMic/HIDRemoteMonitor.swift and Sources/RemoteMic/BridgeAppModel.swift
 
 ## Conclusion
 
 The repository screenshots show the macOS 26 Liquid Glass appearance; the same page structure automatically uses compatibility styling on macOS 14/15. No review reference depends on a local temporary directory.
+
+On 2026-08-31, the production onboarding was rerendered with Xcode 27.0 Beta in Simplified Chinese, light and dark appearance, and all three control paths: 58 screenshots total at 1020×772. The 13pt secondary Skip Setup action does not overlap or clip the primary action. An English production window, real clicking, relaunch persistence, and Run Setup Guide Again remain manual acceptance boundaries.
